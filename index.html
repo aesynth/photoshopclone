@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Mini Image Editor</title>
+  <style>
+    body {
+      margin: 0;
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #toolbar {
+      width: 200px;
+      background: #f0f0f0;
+      padding: 10px;
+      box-sizing: border-box;
+      border-right: 1px solid #ccc;
+    }
+    #toolbar input, #toolbar button, #toolbar select {
+      display: block;
+      width: 100%;
+      margin-bottom: 8px;
+    }
+    #canvas-container {
+      flex: 1;
+      position: relative;
+      background: #ddd;
+    }
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+    .text-box {
+      position: absolute;
+      border: 1px dashed #000;
+      resize: both;
+      overflow: hidden;
+      cursor: move;
+      background: transparent;
+    }
+    .text-box[contenteditable] {
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <input type="file" id="imgLoader" accept="image/*" />
+    <label>Tool:</label>
+    <select id="toolSelect">
+      <option value="brush">Brush</option>
+      <option value="eraser">Eraser</option>
+      <option value="rect">Rectangle</option>
+      <option value="text">Text</option>
+    </select>
+    <label>Color:</label>
+    <input type="color" id="colorPicker" value="#000000" />
+    <label>Brush Size:</label>
+    <input type="range" id="brushSize" min="1" max="50" value="5" />
+    <button id="undoBtn">Undo</button>
+    <button id="redoBtn">Redo</button>
+    <button id="addLayerBtn">Add Layer</button>
+    <select id="layerSelect"></select>
+  </div>
+
+  <div id="canvas-container">
+    <!-- multiple canvases for layers -->
+  </div>
+
+<script>
+const container = document.getElementById('canvas-container');
+const toolSelect = document.getElementById('toolSelect');
+const colorPicker = document.getElementById('colorPicker');
+const brushSize = document.getElementById('brushSize');
+const imgLoader = document.getElementById('imgLoader');
+const undoBtn = document.getElementById('undoBtn');
+const redoBtn = document.getElementById('redoBtn');
+const addLayerBtn = document.getElementById('addLayerBtn');
+const layerSelect = document.getElementById('layerSelect');
+
+let layers = [];  // { canvas, ctx }
+let historyStack = [];
+let redoStack = [];
+
+function createLayer() {
+  const c = document.createElement('canvas');
+  c.width = container.clientWidth;
+  c.height = container.clientHeight;
+  c.style.zIndex = layers.length;
+  container.appendChild(c);
+  const ctx = c.getContext('2d');
+  layers.push({canvas: c, ctx: ctx});
+  const opt = document.createElement('option');
+  opt.value = layers.length - 1;
+  opt.innerText = "Layer " + (layers.length - 1);
+  layerSelect.appendChild(opt);
+  layerSelect.value = layers.length - 1;
+  return layers.length - 1;
+}
+
+// Init one base layer
+createLayer();
+
+function getCurrentLayer() {
+  return layers[layerSelect.value];
+}
+
+// Save state for undo
+function saveState() {
+  const snapshot = layers.map(l => l.canvas.toDataURL());
+  historyStack.push(snapshot);
+  if (historyStack.length > 50) historyStack.shift();
+  redoStack = [];
+}
+
+undoBtn.onclick = () => {
+  if (historyStack.length > 0) {
+    const prev = historyStack.pop();
+    redoStack.push(layers.map(l => l.canvas.toDataURL()));
+    prev.forEach((data, i) => {
+      const img = new Image();
+      img.onload = () => {
+        layers[i].ctx.clearRect(0,0, layers[i].canvas.width, layers[i].canvas.height);
+        layers[i].ctx.drawImage(img, 0, 0);
+      };
+      img.src = data;
+    });
+  }
+};
+
+redoBtn.onclick = () => {
+  if (redoStack.length > 0) {
+    const next = redoStack.pop();
+    historyStack.push(layers.map(l => l.canvas.toDataURL()));
+    next.forEach((data, i) => {
+      const img = new Image();
+      img.onload = () => {
+        layers[i].ctx.clearRect(0,0, layers[i].canvas.width, layers[i].canvas.height);
+        layers[i].ctx.drawImage(img, 0, 0);
+      };
+      img.src = data;
+    });
+  }
+};
+
+addLayerBtn.onclick = () => {
+  saveState();
+  createLayer();
+};
+
+imgLoader.onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(evt) {
+    const img = new Image();
+    img.onload = () => {
+      saveState();
+      const { ctx } = getCurrentLayer();
+      ctx.drawImage(img, 0, 0, container.clientWidth, container.clientHeight);
+    }
+    img.src = evt.target.result;
+  }
+  reader.readAsDataURL(file);
+};
+
+let drawing = false;
+let startX, startY;
+
+container.addEventListener('mousedown', (e) => {
+  const tool = toolSelect.value;
+  const { canvas, ctx } = getCurrentLayer();
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+
+  if (tool === 'text') {
+    saveState();
+    const textbox = document.createElement('div');
+    textbox.className = 'text-box';
+    textbox.contentEditable = true;
+    textbox.style.left = x + 'px';
+    textbox.style.top = y + 'px';
+    textbox.style.color = colorPicker.value;
+    textbox.style.fontSize = brushSize.value + 'px';
+    container.appendChild(textbox);
+    textbox.focus();
+    return;
+  }
+
+  drawing = true;
+  startX = x;
+  startY = y;
+  saveState();
+});
+
+container.addEventListener('mousemove', (e) => {
+  if (!drawing) return;
+  const tool = toolSelect.value;
+  const { canvas, ctx } = getCurrentLayer();
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+
+  ctx.strokeStyle = colorPicker.value;
+  ctx.lineWidth = brushSize.value;
+  ctx.lineCap = 'round';
+
+  if (tool === 'brush') {
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    startX = x;
+    startY = y;
+  } else if (tool === 'eraser') {
+    ctx.clearRect(x - brushSize.value/2, y - brushSize.value/2, brushSize.value, brushSize.value);
+  } else if (tool === 'rect') {
+    // draw preview rectangle
+    // clear overlay preview layer or redraw from saved state (simplest version: just draw direct)
+    ctx.clearRect(0,0,canvas.width, canvas.height);
+    // Optionally restore from last saved before drawing rectangle
+    // Then draw rectangle
+    ctx.strokeRect(startX, startY, x - startX, y - startY);
+  }
+});
+
+container.addEventListener('mouseup', (e) => {
+  drawing = false;
+});
+
+// Adjust canvas sizes on window resize
+window.addEventListener('resize', () => {
+  layers.forEach(l => {
+    const old = l.canvas.toDataURL();
+    l.canvas.width = container.clientWidth;
+    l.canvas.height = container.clientHeight;
+    const img = new Image();
+    img.onload = () => {
+      l.ctx.drawImage(img, 0, 0);
+    }
+    img.src = old;
+  });
+});
+</script>
+</body>
+</html>
